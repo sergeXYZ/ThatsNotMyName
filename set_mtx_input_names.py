@@ -452,7 +452,121 @@ def read_names(path: Path, announce: bool = True) -> list[tuple[int, str, int, s
     return entries
 
 
+def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _ensure_matrix_schema(connection: sqlite3.Connection) -> None:
+    """R1 adds the matrix columns and tables when the first processor is created."""
+    if "InputCount" not in _table_columns(connection, "DevicesMatrix"):
+        connection.execute("ALTER TABLE DevicesMatrix ADD COLUMN InputCount INTEGER")
+    if "OutputCount" not in _table_columns(connection, "DevicesMatrix"):
+        connection.execute("ALTER TABLE DevicesMatrix ADD COLUMN OutputCount INTEGER")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS MatrixInputs(
+            DeviceId INTEGER, MatrixInput INTEGER, Name VARCHAR, InputMode INTEGER,
+            PRIMARY KEY (DeviceId, MatrixInput)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ChannelGroups(
+            DeviceId INTEGER, PatchableObjectCategory VARCHAR, IOFlag BOOL,
+            ChannelsFrom INTEGER, ChannelsTo INTEGER, Protocol INTEGER, CollapsedState BOOL,
+            PRIMARY KEY (DeviceId, PatchableObjectCategory, IOFlag, ChannelsFrom, ChannelsTo, Protocol)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS PatchIOChannels(
+            DeviceId INTEGER, Type INTEGER, PortNumber INTEGER, Name VARCHAR, Protocol INTEGER
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS MatrixOutputs(
+            DeviceId INTEGER, MatrixOutput INTEGER, Name VARCHAR, CabinetId INTEGER,
+            CenterOfAudioX REAL, CenterOfAudioY REAL, CenterOfAudioZ REAL,
+            AimingAngleHorizontal REAL, AimingAngleVertical REAL, AimingAngleRotation REAL,
+            PRIMARY KEY (DeviceId, MatrixOutput)
+        )
+        """
+    )
+
+
+def add_matrix_device(connection: sqlite3.Connection, model: str) -> int:
+    """Insert a Soundscape processor so a project without one can take matrix names.
+
+    The shape matches a DS100M in an R1 project: 128 inputs, 64 outputs, and the
+    channel groups and patch ports that device uses. Coordinate mappings are left
+    out because they point at venue objects this file may not have.
+    """
+    if model not in MATRIX_MODELS:
+        raise SystemExit(f"Unknown Soundscape processor: {model}")
+    _ensure_matrix_schema(connection)
+    device_id = connection.execute("SELECT COALESCE(MAX(DeviceId), 0) FROM Devices").fetchone()[0] + 1
+    remote_id = connection.execute("SELECT COALESCE(MAX(RemoteIdDevice), 0) FROM Devices").fetchone()[0] + 1
+    connection.execute(
+        """
+        INSERT INTO Devices (DeviceId, Model, RemoteIdSubnet, RemoteIdDevice, Name)
+        VALUES (?, ?, 0, ?, ?)
+        """,
+        (device_id, model, remote_id, model),
+    )
+    connection.execute(
+        """
+        INSERT INTO DevicesMatrix (DeviceId, LicenseOptions, InputCount, OutputCount)
+        VALUES (?, 7, 128, 64)
+        """,
+        (device_id,),
+    )
+    connection.executemany(
+        """
+        INSERT INTO MatrixInputs (DeviceId, MatrixInput, Name, InputMode)
+        VALUES (?, ?, NULL, 1)
+        """,
+        [(device_id, number) for number in range(1, 129)],
+    )
+    connection.executemany(
+        """
+        INSERT INTO MatrixOutputs (
+            DeviceId, MatrixOutput, Name, CabinetId,
+            CenterOfAudioX, CenterOfAudioY, CenterOfAudioZ,
+            AimingAngleHorizontal, AimingAngleVertical, AimingAngleRotation
+        ) VALUES (?, ?, NULL, 0, 0, 0, 0, 0, 0, 0)
+        """,
+        [(device_id, number) for number in range(1, 65)],
+    )
+    groups = []
+    for io_flag in (0, 1):
+        for start in range(1, 65, 8):
+            collapsed = 0 if io_flag == 0 and start == 1 else 1
+            groups.append((device_id, "POC_Source", io_flag, start, start + 7, 7, collapsed))
+    connection.executemany(
+        """
+        INSERT INTO ChannelGroups (
+            DeviceId, PatchableObjectCategory, IOFlag, ChannelsFrom, ChannelsTo, Protocol, CollapsedState
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        groups,
+    )
+    connection.executemany(
+        """
+        INSERT INTO PatchIOChannels (DeviceId, Type, PortNumber, Name, Protocol)
+        VALUES (?, 1, ?, '', 7)
+        """,
+        [(device_id, number) for number in range(1, 65)],
+    )
+    return device_id
+
+
 def matrix_devices(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    if "InputCount" not in _table_columns(connection, "DevicesMatrix"):
+        return []
     rows = connection.execute(
         """
         SELECT d.DeviceId, d.Model, d.Name, dm.InputCount

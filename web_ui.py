@@ -27,7 +27,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
-from mtx_job import inspect_cc, inspect_sheet, run_apply
+from mtx_job import inspect_cc, inspect_r1, inspect_sheet, run_apply
 
 if getattr(sys, "frozen", False):
     ROOT = Path(getattr(sys, "_MEIPASS"))
@@ -277,6 +277,25 @@ input[type=file] { display: none; }
   color: #fff; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,.55); white-space: pre-wrap;
 }
 .actions .hint.bad { color: #ffe14a; }
+.ask {
+  position: fixed; inset: 0; z-index: 20;
+  display: grid; place-items: center;
+  background: rgba(16, 32, 51, 0.45);
+  padding: 20px;
+}
+.ask[hidden] { display: none; }
+.ask-card {
+  width: min(420px, 100%);
+  background: #1f8fe0;
+  border: 3px solid #102033;
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: 6px 6px 0 #102033;
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+}
+.ask-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 14px 0 8px; }
 @media (max-width: 700px) { main { padding-top: 12px; } }
 </style>
 </head>
@@ -309,6 +328,8 @@ input[type=file] { display: none; }
       <label class="field" style="margin:0"><span>Path</span><input type="text" id="r1" placeholder="/path/to/show.dbpr"></label>
       <button class="btn" type="button" data-pick="r1" data-exts="dbpr">Browse…</button>
     </div>
+    <p class="detail" id="r1Detail"></p>
+    <p class="error" id="r1Error" hidden></p>
     <label class="check"><input type="checkbox" id="r1Matrix"><span class="tick"></span><span>Name matrix inputs</span></label>
     <label class="check"><input type="checkbox" id="r1Positioning"><span class="tick"></span><span>Name existing objects on all positioning views</span></label>
     <label class="check"><input type="checkbox" id="r1Colors"><span class="tick"></span><span>Change object colors using spreadsheet fills</span></label>
@@ -349,6 +370,17 @@ input[type=file] { display: none; }
   </div>
 </main>
 </div>
+<div id="processorAsk" class="ask" hidden>
+  <div class="ask-card">
+    <p>This R1 file has no DS100, DS100M or DS110. Add a Soundscape processor to the copy:</p>
+    <div class="ask-actions">
+      <button class="btn" type="button" data-processor="DS100">DS100</button>
+      <button class="btn" type="button" data-processor="DS100M">DS100M</button>
+      <button class="btn" type="button" data-processor="DS110">DS110</button>
+    </div>
+    <button class="btn" type="button" id="processorCancel">Cancel</button>
+  </div>
+</div>
 <script>
 const state = { sheet: null, cc: null };
 let wideTouched = false;
@@ -356,6 +388,7 @@ const $ = id => document.getElementById(id);
 const FIELD = { sheet: 'sheet', r1: 'r1', cc: 'cc' };
 
 const DESKTOP = __DESKTOP__;
+let r1Processor = '';
 function pinPage() {
   if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
 }
@@ -486,12 +519,57 @@ async function inspectCc() {
   touch();
 }
 
+function askProcessor() {
+  const dialog = $('processorAsk');
+  dialog.hidden = false;
+  return new Promise(resolve => {
+    const finish = (value) => {
+      dialog.hidden = true;
+      dialog.querySelectorAll('button').forEach(button => { button.onclick = null; });
+      resolve(value);
+    };
+    dialog.querySelectorAll('[data-processor]').forEach(button => {
+      button.onclick = () => finish(button.dataset.processor);
+    });
+    $('processorCancel').onclick = () => finish('');
+  });
+}
+
+async function inspectR1() {
+  const path = $('r1').value.trim();
+  $('r1Error').hidden = true;
+  $('r1Detail').textContent = '';
+  r1Processor = '';
+  if (!path) { touch(); return; }
+  try {
+    const data = await post('/api/inspect-r1', { path });
+    if (data.needsProcessor) {
+      const choice = await askProcessor();
+      if ($('r1').value.trim() !== path) return;
+      if (!choice) {
+        $('r1').value = '';
+        say('Choose a Soundscape processor to use this R1 file.', true);
+        touch();
+        return;
+      }
+      r1Processor = choice;
+      $('r1Detail').textContent = `${choice} will be added to the copy.`;
+    } else {
+      $('r1Detail').textContent = data.devices.map(device => `${device.model} "${device.name}" (${device.inputs} inputs)`).join(' · ');
+    }
+  } catch (err) {
+    $('r1Error').hidden = false;
+    $('r1Error').textContent = err.message;
+  }
+  touch();
+}
+
 async function usePath(kind, path) {
   $(FIELD[kind]).value = path;
   suggestFrom(path, true);
   if (kind === 'sheet') await inspectSheet();
   else if (kind === 'cc') await inspectCc();
-  else touch();
+  else await inspectR1();
 }
 
 async function useUpload(file, kind) {
@@ -509,7 +587,7 @@ async function useUpload(file, kind) {
     if (!$('folder').value.trim()) $('folder').value = data.suggested_folder;
     if (kind === 'sheet') await inspectSheet();
     else if (kind === 'cc') await inspectCc();
-    else touch();
+    else await inspectR1();
     say(`Loaded ${file.name}`);
   } catch (err) {
     say(err.message);
@@ -561,13 +639,19 @@ $('pickFolder').addEventListener('click', async () => {
 
 let sheetTimer = null;
 let ccTimer = null;
+let r1Timer = null;
 $('sheet').addEventListener('input', () => {
   clearTimeout(sheetTimer);
   sheetTimer = setTimeout(inspectSheet, 400);
   suggestFrom($('sheet').value.trim(), true);
   touch();
 });
-$('r1').addEventListener('input', () => { suggestFrom($('r1').value.trim(), true); touch(); });
+$('r1').addEventListener('input', () => {
+  clearTimeout(r1Timer);
+  r1Timer = setTimeout(inspectR1, 400);
+  suggestFrom($('r1').value.trim(), true);
+  touch();
+});
 $('cc').addEventListener('input', () => {
   wideTouched = false;
   clearTimeout(ccTimer);
@@ -593,7 +677,8 @@ $('apply').addEventListener('click', async () => {
       path: r1,
       matrix: $('r1Matrix').checked,
       positioning: $('r1Positioning').checked,
-      colors: $('r1Colors').checked
+      colors: $('r1Colors').checked,
+      processor: r1Processor
     };
   }
   const cc = $('cc').value.trim();
@@ -640,6 +725,17 @@ def api_inspect_sheet():
     if not path:
         return jsonify({"error": "Path required"}), 400
     result, _warnings, error = call(lambda: inspect_sheet(Path(path)))
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(result)
+
+
+@app.post("/api/inspect-r1")
+def api_inspect_r1():
+    path = (request.get_json(silent=True) or {}).get("path", "").strip()
+    if not path:
+        return jsonify({"error": "Path required"}), 400
+    result, _warnings, error = call(lambda: inspect_r1(Path(path)))
     if error:
         return jsonify({"error": error}), 400
     return jsonify(result)

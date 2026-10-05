@@ -15,6 +15,8 @@ from set_mtx_input_names import (
     PALETTE_NAMES,
     R1_PALETTE,
     R1_PALETTE_NAMES,
+    MATRIX_MODELS,
+    add_matrix_device,
     apply_create_control,
     apply_sound_object_color,
     clear_create_control_objects,
@@ -131,10 +133,40 @@ def inspect_cc(path: Path) -> dict:
     }
 
 
+def inspect_r1(path: Path) -> dict:
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        devices = matrix_devices(connection)
+    except sqlite3.Error as exc:
+        raise SystemExit(f"Not an R1 file: {path.name} ({exc})") from exc
+    finally:
+        connection.close()
+    if not devices:
+        return {"needsProcessor": True, "devices": []}
+    return {
+        "needsProcessor": False,
+        "devices": [
+            {
+                "model": device["Model"],
+                "name": device["Name"],
+                "inputs": device["InputCount"],
+            }
+            for device in devices
+        ],
+    }
+
+
 def apply_r1(connection: sqlite3.Connection, names: dict[int, str], colors: dict[int, str | None], options: dict) -> list[str]:
     devices = matrix_devices(connection)
+    added = ""
     if not devices:
-        raise SystemExit("No DS100, DS100M or DS110 in this R1 file.")
+        processor = str(options.get("processor") or "")
+        if processor not in MATRIX_MODELS:
+            raise SystemExit("No DS100, DS100M or DS110 in this R1 file.")
+        add_matrix_device(connection, processor)
+        devices = matrix_devices(connection)
+        added = processor
 
     color_indexes: dict[int, int] = {}
     if options.get("colors"):
@@ -150,6 +182,8 @@ def apply_r1(connection: sqlite3.Connection, names: dict[int, str], colors: dict
             color_indexes[number] = index
 
     lines = []
+    if added:
+        lines.append(f"Added {added} to the copy.")
     truncated: list[str] = []
     for device in devices:
         device_id = device["DeviceId"]
