@@ -9,6 +9,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from r1_groups import apply_groups_views
+from r1_master_eq import apply_master_eq, list_soundscape_function_groups
 from set_mtx_input_names import (
     MAX_NAME_LENGTH,
     PALETTE,
@@ -19,6 +21,7 @@ from set_mtx_input_names import (
     add_matrix_device,
     apply_create_control,
     apply_sound_object_color,
+    build_group_specs,
     clear_create_control_objects,
     collapse_names,
     matrix_devices,
@@ -27,6 +30,7 @@ from set_mtx_input_names import (
     palette_index_for,
     plan_create_control,
     read_names,
+    read_project_rows,
 )
 
 POSITIONING_VIEW_TYPE = 1001
@@ -101,10 +105,25 @@ def _stored(name: str, truncated: list[str]) -> str:
 
 
 def inspect_sheet(path: Path) -> dict:
-    names, colors = collapse_names(read_names(path, announce=False))
+    rows = read_project_rows(path, announce=False)
+    names, colors = collapse_names(
+        [(row["number"], row["name"], row["row_number"], row["color"]) for row in rows]
+    )
     named = sum(1 for name in names.values() if not number_only(name))
     colored = sum(1 for color in colors.values() if color)
-    return {"count": len(names), "max": max(names) if names else 0, "named": named, "colored": colored}
+    groups = {row["group"] for row in rows if row.get("group")}
+    positioned = sum(
+        1 for row in rows if row.get("group") and row.get("pos_x") is not None and row.get("pos_y") is not None
+    )
+    return {
+        "count": len(names),
+        "max": max(names) if names else 0,
+        "named": named,
+        "colored": colored,
+        "groups": len(groups),
+        "groupNames": sorted(groups),
+        "positioned": positioned,
+    }
 
 
 def inspect_cc(path: Path) -> dict:
@@ -138,12 +157,13 @@ def inspect_r1(path: Path) -> dict:
     connection.row_factory = sqlite3.Row
     try:
         devices = matrix_devices(connection)
+        function_groups = list_soundscape_function_groups(connection) if devices else []
     except sqlite3.Error as exc:
         raise SystemExit(f"Not an R1 file: {path.name} ({exc})") from exc
     finally:
         connection.close()
     if not devices:
-        return {"needsProcessor": True, "devices": []}
+        return {"needsProcessor": True, "devices": [], "functionGroups": []}
     return {
         "needsProcessor": False,
         "devices": [
@@ -154,10 +174,17 @@ def inspect_r1(path: Path) -> dict:
             }
             for device in devices
         ],
+        "functionGroups": function_groups,
     }
 
 
-def apply_r1(connection: sqlite3.Connection, names: dict[int, str], colors: dict[int, str | None], options: dict) -> list[str]:
+def apply_r1(
+    connection: sqlite3.Connection,
+    names: dict[int, str],
+    colors: dict[int, str | None],
+    options: dict,
+    group_specs=None,
+) -> list[str]:
     devices = matrix_devices(connection)
     added = ""
     if not devices:
@@ -263,6 +290,17 @@ def apply_r1(connection: sqlite3.Connection, names: dict[int, str], colors: dict
                 lines.append("  (no fills mapped to the R1 palette)")
         if missing:
             lines.append(f"  Spreadsheet inputs missing in the matrix: {missing}")
+
+        if options.get("groups") and group_specs:
+            lines.extend(apply_groups_views(connection, group_specs, device_id))
+            # Groups/views only once (first matrix device)
+            group_specs = None
+
+    master_eq = options.get("masterEq") or {}
+    if master_eq.get("enabled"):
+        ids = [int(item) for item in (master_eq.get("functionGroupIds") or [])]
+        lines.extend(apply_master_eq(connection, ids))
+
     if truncated:
         lines.append(f"Truncated to {MAX_NAME_LENGTH} characters: {len(truncated)}")
     return lines
@@ -397,12 +435,17 @@ def run_apply(job: dict) -> str:
     spreadsheet = Path(job["spreadsheet"])
     if not spreadsheet.is_file():
         raise SystemExit(f"Spreadsheet not found: {spreadsheet}")
-    names, colors = collapse_names(read_names(spreadsheet, announce=False))
+    project_rows = read_project_rows(spreadsheet, announce=False)
+    names, colors = collapse_names(
+        [(row["number"], row["name"], row["row_number"], row["color"]) for row in project_rows]
+    )
+    group_specs = build_group_specs(project_rows)
     filled = sum(1 for color in colors.values() if color)
     blocks = [
         f"Spreadsheet: {len(names)} inputs, "
         f"{sum(1 for name in names.values() if not number_only(name))} named, "
-        f"{filled} colored cells"
+        f"{filled} colored cells, "
+        f"{len(group_specs)} group(s)"
     ]
     r1 = job.get("r1")
     cc = job.get("cc")
@@ -418,8 +461,20 @@ def run_apply(job: dict) -> str:
         )
 
     if r1:
-        if not any(r1.get(key) for key in ("matrix", "positioning", "colors")):
+        master_eq = r1.get("masterEq") or {}
+        master_eq_on = bool(master_eq.get("enabled"))
+        if not any(r1.get(key) for key in ("matrix", "positioning", "colors", "groups")) and not master_eq_on:
             raise SystemExit("No R1 option selected.")
+        if r1.get("groups") and not group_specs:
+            raise SystemExit(
+                'No Group values found. Add a "Group" / "Groups" / "Gruppe" column '
+                "and fill group names for the inputs you want."
+            )
+        if master_eq_on and not (master_eq.get("functionGroupIds") or []):
+            raise SystemExit(
+                "Master EQ is on, but no function groups are checked. "
+                "Select at least one Soundscape Outputs function group."
+            )
         source = Path(r1["path"])
         if not source.is_file():
             raise SystemExit(f"R1 file not found: {source}")
@@ -428,7 +483,11 @@ def run_apply(job: dict) -> str:
         else:
             output = resolve_output(source, job.get("folder"), job.get("filename"))
         dest, connection = open_copy(source, output)
-        lines = commit_copy(connection, dest, lambda conn: apply_r1(conn, names, colors, r1))
+        lines = commit_copy(
+            connection,
+            dest,
+            lambda conn: apply_r1(conn, names, colors, r1, group_specs=group_specs),
+        )
         blocks.append("")
         blocks.append(f"R1 output: {dest}")
         blocks.extend(lines)

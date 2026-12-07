@@ -35,3 +35,4 @@ out/
 *.csv
 *.dbcc
 *.dbpr
+!templates/TNMN-Input-Liste-Template.xlsx

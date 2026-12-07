@@ -15,8 +15,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/app/assets" "$APP/Contents/Resources/app/macos"
 
 cp macos/Info.plist "$APP/Contents/Info.plist"
-cp web_ui.py mtx_job.py set_mtx_input_names.py "$APP/Contents/Resources/app/"
+cp web_ui.py mtx_job.py set_mtx_input_names.py r1_groups.py r1_master_eq.py \
+  "$APP/Contents/Resources/app/"
 cp macos/desktop.py "$APP/Contents/Resources/app/macos/desktop.py"
+mkdir -p "$APP/Contents/Resources/app/templates"
+cp templates/r1_remote_view_icon.bin templates/r1_positioning_view_icon.bin \
+  templates/r1_master_eq_view_icon.bin \
+  "$APP/Contents/Resources/app/templates/" 2>/dev/null || true
 cp assets/logo-header.png assets/bg-rays.png assets/warning-dd.png assets/thats-not-my-name-bg.png \
   "$APP/Contents/Resources/app/assets/"
 

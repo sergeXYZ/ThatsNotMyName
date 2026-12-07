@@ -35,27 +35,36 @@ MATRIX_MODELS = {"DS100", "DS100M", "DS110"}
 MAX_NAME_LENGTH = 31
 NUMBER_HEADER = "input number"
 NAME_HEADER = "input name"
+GROUP_HEADERS = frozenset({"group", "groups", "gruppe", "gruppen"})
+POS_X_HEADERS = frozenset({"position x", "pos x", "posx"})
+POS_Y_HEADERS = frozenset({"position y", "pos y", "posy"})
 # Default Create.Control sound-object palette, index 0–11.
 # R1 sound-object colors, stored on Positioning_Source_Position controls.
+# d&b R1 sound-object MainColor indices 0..22 (from R1 V3 libdbGui nightColors)
 R1_PALETTE = (
-    (0xFA, 0xA0, 0x00),
-    (0xFF, 0xC8, 0x00),
-    (0xC8, 0xBE, 0x32),
-    (0x96, 0x9B, 0x00),
-    (0x73, 0x96, 0x46),
-    (0x8C, 0xB4, 0x5A),
-    (0xCD, 0xCD, 0x96),
-    (0x9B, 0xCD, 0xCD),
-    (0x50, 0xAA, 0xAA),
-    (0x32, 0x9B, 0xCD),
-    (0x00, 0x69, 0x9B),
-    (0x7D, 0x7D, 0xF0),
-    (0xB4, 0x0A, 0x28),
-    (0xDC, 0x28, 0x28),
-    (0xD2, 0x6E, 0x6E),
-    (0xA5, 0x87, 0xA5),
-    (0x7D, 0x7D, 0x7D),
-    (0xBF, 0xBF, 0xBF),
+    (0xFA, 0xA0, 0x00),  # 0 orange
+    (0xFF, 0xC8, 0x00),  # 1 yellow
+    (0xC8, 0xBE, 0x32),  # 2 olive
+    (0x96, 0x9B, 0x00),  # 3 green-yellow
+    (0x73, 0x96, 0x46),  # 4 green
+    (0x8C, 0xB4, 0x5A),  # 5 light-green
+    (0xCD, 0xCD, 0x96),  # 6 khaki
+    (0x9B, 0xCD, 0xCD),  # 7 pale-cyan
+    (0x50, 0xAA, 0xAA),  # 8 teal
+    (0x32, 0x9B, 0xCD),  # 9 blue
+    (0x00, 0x69, 0x9B),  # 10 dark-blue
+    (0x7D, 0x7D, 0xF0),  # 11 purple
+    (0xB4, 0x0A, 0x28),  # 12 dark-red
+    (0xDC, 0x28, 0x28),  # 13 red
+    (0xD2, 0x6E, 0x6E),  # 14 salmon
+    (0xA5, 0x87, 0xA5),  # 15 mauve
+    (0x00, 0x00, 0x00),  # 16 black
+    (0x7D, 0x7D, 0x7D),  # 17 gray
+    (0xBF, 0xBF, 0xBF),  # 18 light-gray
+    (0xFF, 0xFF, 0xFF),  # 19 white
+    (0xFF, 0x00, 0x00),  # 20 pure-red
+    (0x00, 0xFF, 0x00),  # 21 pure-green
+    (0xFF, 0xFF, 0x00),  # 22 pure-yellow
 )
 R1_PALETTE_NAMES = (
     "orange",
@@ -74,8 +83,13 @@ R1_PALETTE_NAMES = (
     "red",
     "salmon",
     "mauve",
+    "black",
     "gray",
     "light-gray",
+    "white",
+    "pure-red",
+    "pure-green",
+    "pure-yellow",
 )
 PALETTE = (
     (0xEB, 0x53, 0x53),
@@ -176,6 +190,9 @@ def nearest_palette(rgb: str, palette: tuple[tuple[int, int, int], ...] = PALETT
     green = int(rgb[2:4], 16)
     blue = int(rgb[4:6], 16)
     if max(red, green, blue) < 30:
+        for index, (palette_red, palette_green, palette_blue) in enumerate(palette):
+            if max(palette_red, palette_green, palette_blue) < 30:
+                return index
         return None
     hue, saturation, _value = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
     best_index = 0
@@ -338,6 +355,13 @@ def build_name(number_text: str, name_text: str) -> tuple[int, str]:
     return int(padded), padded
 
 
+def _find_optional_column(keys: list[str], aliases: frozenset[str]) -> int | None:
+    for index, key in enumerate(keys):
+        if key in aliases:
+            return index
+    return None
+
+
 def find_header(rows: list[list]) -> tuple[int, int, int] | None:
     for index, row in enumerate(rows):
         keys = [header_key(cell) for cell in row]
@@ -348,6 +372,59 @@ def find_header(rows: list[list]) -> tuple[int, int, int] | None:
             continue
         return index, number_col, name_col
     return None
+
+
+def find_sheet_layout(rows: list[list]) -> dict | None:
+    """Locate Input Number/Name plus optional Group and Position columns."""
+    basic = find_header(rows)
+    if basic is None:
+        return None
+    header_index, number_col, name_col = basic
+    keys = [header_key(cell) for cell in rows[header_index]]
+    return {
+        "header_index": header_index,
+        "number_col": number_col,
+        "name_col": name_col,
+        "group_col": _find_optional_column(keys, GROUP_HEADERS),
+        "pos_x_col": _find_optional_column(keys, POS_X_HEADERS),
+        "pos_y_col": _find_optional_column(keys, POS_Y_HEADERS),
+    }
+
+
+def _parse_optional_float(value) -> float | None:
+    text = cell_text(value)
+    if not text:
+        return None
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return None
+
+
+def xlsx_column_fills(
+    path: Path,
+    sheet_name: str,
+    column: int,
+    header_index: int,
+) -> dict[int, str]:
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(path, data_only=False)
+    try:
+        worksheet = workbook[sheet_name]
+        themes = theme_colors(workbook)
+        colors: dict[int, str] = {}
+        for row_number, row in enumerate(
+            worksheet.iter_rows(min_row=header_index + 2),
+            start=header_index + 2,
+        ):
+            if column < len(row):
+                rgb = cell_fill_rgb(row[column], themes)
+                if rgb:
+                    colors[row_number] = rgb
+        return colors
+    finally:
+        workbook.close()
 
 
 def read_csv_rows(path: Path) -> list[list[str]]:
@@ -402,39 +479,64 @@ def load_tables(path: Path) -> list[tuple[str, list[list]]]:
     raise SystemExit(f"Unsupported spreadsheet {path.name}. Use .csv, .xlsx, or .numbers.")
 
 
+def _choose_sheet(path: Path) -> tuple[str, list[list], dict]:
+    tables = load_tables(path)
+    for sheet_name, rows in tables:
+        layout = find_sheet_layout(rows)
+        if layout is not None:
+            return sheet_name, rows, layout
+    seen = []
+    for sheet_name, rows in tables:
+        for row in rows[:8]:
+            labels = [cell_text(cell) for cell in row if cell_text(cell)]
+            if labels:
+                seen.append(f"  {sheet_name}: {', '.join(labels)}")
+                break
+    detail = "\n".join(seen) if seen else "  (no header cells found)"
+    raise SystemExit(
+        'Could not find columns "Input Number" and "Input Name" (any capitalization).\n'
+        f"Headers seen:\n{detail}"
+    )
+
+
 def read_names(path: Path, announce: bool = True) -> list[tuple[int, str, int, str | None]]:
     """Return (matrix_input, name, row_number, fill rgb) in file order. Later rows win."""
-    tables = load_tables(path)
-    chosen = None
-    for sheet_name, rows in tables:
-        located = find_header(rows)
-        if located is not None:
-            chosen = (sheet_name, rows, located)
-            break
-    if chosen is None:
-        seen = []
-        for sheet_name, rows in tables:
-            for row in rows[:8]:
-                labels = [cell_text(cell) for cell in row if cell_text(cell)]
-                if labels:
-                    seen.append(f"  {sheet_name}: {', '.join(labels)}")
-                    break
-        detail = "\n".join(seen) if seen else "  (no header cells found)"
-        raise SystemExit(
-            'Could not find columns "Input Number" and "Input Name" (any capitalization).\n'
-            f"Headers seen:\n{detail}"
-        )
+    return [
+        (row["number"], row["name"], row["row_number"], row["color"])
+        for row in read_project_rows(path, announce=announce)
+    ]
 
-    sheet_name, rows, (header_index, number_col, name_col) = chosen
+
+def read_project_rows(path: Path, announce: bool = True) -> list[dict]:
+    """Rich spreadsheet rows including optional Group / Position columns."""
+    sheet_name, rows, layout = _choose_sheet(path)
+    header_index = layout["header_index"]
+    number_col = layout["number_col"]
+    name_col = layout["name_col"]
+    group_col = layout["group_col"]
+    pos_x_col = layout["pos_x_col"]
+    pos_y_col = layout["pos_y_col"]
     if announce:
-        print(f'Using "{sheet_name}" — Input Number column {number_col + 1}, Input Name column {name_col + 1}.')
+        extras = []
+        if group_col is not None:
+            extras.append(f"Group column {group_col + 1}")
+        if pos_x_col is not None and pos_y_col is not None:
+            extras.append(f"Position columns {pos_x_col + 1}/{pos_y_col + 1}")
+        extra = f" — {', '.join(extras)}" if extras else ""
+        print(
+            f'Using "{sheet_name}" — Input Number column {number_col + 1}, '
+            f"Input Name column {name_col + 1}{extra}."
+        )
     row_colors: dict[int, str] = {}
+    group_colors: dict[int, str] = {}
     suffix = path.suffix.lower()
     if suffix in {".xlsx", ".xlsm"}:
         row_colors = xlsx_row_colors(path, sheet_name, number_col, name_col, header_index)
+        if group_col is not None:
+            group_colors = xlsx_column_fills(path, sheet_name, group_col, header_index)
     elif suffix == ".numbers":
         row_colors = numbers_row_colors(path, sheet_name, number_col, name_col, header_index)
-    entries: list[tuple[int, str, int, str | None]] = []
+    entries: list[dict] = []
     for row_number, row in enumerate(rows[header_index + 1 :], start=header_index + 2):
         number_raw = cell_text(row[number_col]) if number_col < len(row) else ""
         name_raw = cell_text(row[name_col]) if name_col < len(row) else ""
@@ -446,10 +548,74 @@ def read_names(path: Path, announce: bool = True) -> list[tuple[int, str, int, s
             raise SystemExit(
                 f"{path.name} {sheet_name} row {row_number}: invalid input number {number_raw!r}"
             ) from None
-        entries.append((matrix_input, name, row_number, row_colors.get(row_number)))
+        group_name = ""
+        if group_col is not None and group_col < len(row):
+            group_name = cell_text(row[group_col])
+        pos_x = (
+            _parse_optional_float(row[pos_x_col])
+            if pos_x_col is not None and pos_x_col < len(row)
+            else None
+        )
+        pos_y = (
+            _parse_optional_float(row[pos_y_col])
+            if pos_y_col is not None and pos_y_col < len(row)
+            else None
+        )
+        entries.append(
+            {
+                "number": matrix_input,
+                "name": name,
+                "row_number": row_number,
+                "color": row_colors.get(row_number),
+                "group": group_name or None,
+                "group_color": group_colors.get(row_number),
+                "pos_x": pos_x,
+                "pos_y": pos_y,
+            }
+        )
     if not entries:
         raise SystemExit(f"No input rows found in {path}")
     return entries
+
+
+def build_group_specs(rows: list[dict]):
+    """Collapse project rows into GroupSpec list (import locally to avoid cycles)."""
+    from r1_groups import GroupSpec, MemberSpec, color_index_for
+
+    order: list[str] = []
+    buckets: dict[str, GroupSpec] = {}
+    for row in rows:
+        group_name = (row.get("group") or "").strip()
+        if not group_name:
+            continue
+        if group_name not in buckets:
+            order.append(group_name)
+            buckets[group_name] = GroupSpec(
+                name=group_name,
+                color_index=color_index_for(row.get("group_color"), default=21),
+                members=[],
+            )
+        elif row.get("group_color") and buckets[group_name].color_index == 21:
+            buckets[group_name].color_index = color_index_for(row.get("group_color"), default=21)
+        buckets[group_name].members.append(
+            MemberSpec(
+                number=int(row["number"]),
+                name=str(row["name"]),
+                color_index=color_index_for(row.get("color"), default=21),
+                pos_x=row.get("pos_x"),
+                pos_y=row.get("pos_y"),
+            )
+        )
+    # Later duplicate input numbers within a group: last wins
+    specs: list[GroupSpec] = []
+    for name in order:
+        group = buckets[name]
+        seen: dict[int, MemberSpec] = {}
+        for member in group.members:
+            seen[member.number] = member
+        group.members = [seen[number] for number in sorted(seen)]
+        specs.append(group)
+    return specs
 
 
 def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:

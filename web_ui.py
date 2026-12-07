@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 import uuid
@@ -43,7 +44,6 @@ if sys.platform == "win32":
 else:
     SUPPORT = Path.home() / "Library/Application Support" / APP_NAME
     LOG_PATH = Path.home() / "Library/Logs" / f"{APP_NAME}.log"
-UPLOADS = SUPPORT / "uploads"
 
 KINDS = {
     "sheet": {".csv", ".xlsx", ".xlsm", ".numbers"},
@@ -53,6 +53,28 @@ KINDS = {
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 512 * 1024 * 1024
+
+
+def resolve_uploads() -> Path:
+    """Pick a writable uploads folder (Application Support can be TCC-blocked)."""
+    candidates = [
+        SUPPORT / "uploads",
+        Path(tempfile.gettempdir()) / "thats-not-my-name-uploads",
+        ROOT / ".uploads",
+    ]
+    for path in candidates:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return path
+        except OSError:
+            continue
+    return candidates[-1]
+
+
+UPLOADS = resolve_uploads()
 
 
 def ensure_assets() -> None:
@@ -248,6 +270,15 @@ input[type=file] { display: none; }
 }
 .drop.hot { border-color: var(--accent); background: rgba(255,47,146,.12); }
 .drop strong { display: block; margin-bottom: 4px; }
+.fg-box {
+  margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(255,255,255,.55); border: 2px solid rgba(16,32,51,.2);
+  max-height: 220px; overflow-y: auto;
+}
+.fg-box h3 { margin: 0 0 8px; font-size: 13px; }
+.fg-box .fg-empty { margin: 0; font-size: 12px; color: var(--muted); }
+.fg-actions { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.fg-actions .btn { padding: 6px 10px; font-size: 12px; }
 .btn {
   background: var(--yellow); color: #102033; border: 2px solid #102033; border-radius: 10px; padding: 10px 14px;
   font-weight: 800; cursor: pointer; box-shadow: 3px 3px 0 #102033;
@@ -310,10 +341,10 @@ input[type=file] { display: none; }
   <section class="panel">
     <h2><span class="num">1</span> Spreadsheet</h2>
     <div class="drop" data-file="sheetFile"><strong>Drop spreadsheet here</strong><span class="hint">CSV, Excel, or Numbers</span></div>
-    <input type="file" id="sheetFile">
+    <input type="file" id="sheetFile" accept=".csv,.xlsx,.xlsm,.numbers">
     <div class="row">
       <label class="field" style="margin:0"><span>Path</span><input type="text" id="sheet" placeholder="/path/to/inputs.xlsx"></label>
-      <button class="btn" type="button" data-pick="sheet" data-exts="csv,xlsx,xlsm,numbers">Browse…</button>
+      <button class="btn" type="button" data-pick="sheet" data-file="sheetFile" data-exts="csv,xlsx,xlsm,numbers">Browse…</button>
     </div>
     <p class="detail" id="sheetDetail"></p>
     <p class="hint">Colors are read from Input Name or Input Number. If both differ, Input Name wins.</p>
@@ -323,25 +354,37 @@ input[type=file] { display: none; }
   <section class="panel">
     <h2><span class="num">2</span> R1</h2>
     <div class="drop" data-file="r1File"><strong>Drop R1 file here</strong><span class="hint">.dbpr</span></div>
-    <input type="file" id="r1File">
+    <input type="file" id="r1File" accept=".dbpr">
     <div class="row">
       <label class="field" style="margin:0"><span>Path</span><input type="text" id="r1" placeholder="/path/to/show.dbpr"></label>
-      <button class="btn" type="button" data-pick="r1" data-exts="dbpr">Browse…</button>
+      <button class="btn" type="button" data-pick="r1" data-file="r1File" data-exts="dbpr">Browse…</button>
     </div>
     <p class="detail" id="r1Detail"></p>
     <p class="error" id="r1Error" hidden></p>
     <label class="check"><input type="checkbox" id="r1Matrix"><span class="tick"></span><span>Name matrix inputs</span></label>
     <label class="check"><input type="checkbox" id="r1Positioning"><span class="tick"></span><span>Name existing objects on all positioning views</span></label>
     <label class="check"><input type="checkbox" id="r1Colors"><span class="tick"></span><span>Change object colors using spreadsheet fills</span></label>
+    <label class="check"><input type="checkbox" id="r1Groups"><span class="tick"></span><span>Build groups, remote &amp; positioning views</span></label>
+    <p class="hint">Groups need a Group column. Group fill → frame &amp; group object; Input Name fill → member objects. Positions from Position x/y; group object = lowest input −1/−1.</p>
+    <label class="check"><input type="checkbox" id="r1MasterEq"><span class="tick"></span><span>Build Soundscape Output Master EQ</span></label>
+    <div class="fg-box" id="masterEqBox" hidden>
+      <h3>Function Group Master EQ</h3>
+      <div class="fg-actions">
+        <button class="btn" type="button" id="fgSelectAll">Select all</button>
+        <button class="btn" type="button" id="fgSelectNone">Select none</button>
+      </div>
+      <div id="masterEqList"></div>
+      <p class="fg-empty" id="masterEqEmpty" hidden>No Soundscape Outputs function groups with matrix outputs in this R1 file.</p>
+    </div>
   </section>
 
   <section class="panel">
     <h2><span class="num">3</span> Create.Control</h2>
     <div class="drop" data-file="ccFile"><strong>Drop Create.Control file here</strong><span class="hint">.dbcc</span></div>
-    <input type="file" id="ccFile">
+    <input type="file" id="ccFile" accept=".dbcc">
     <div class="row">
       <label class="field" style="margin:0"><span>Path</span><input type="text" id="cc" placeholder="/path/to/project.dbcc"></label>
-      <button class="btn" type="button" data-pick="cc" data-exts="dbcc">Browse…</button>
+      <button class="btn" type="button" data-pick="cc" data-file="ccFile" data-exts="dbcc">Browse…</button>
     </div>
     <p class="detail" id="ccDetail"></p>
     <p class="error" id="ccError" hidden></p>
@@ -382,13 +425,48 @@ input[type=file] { display: none; }
   </div>
 </div>
 <script>
-const state = { sheet: null, cc: null };
+const state = { sheet: null, cc: null, functionGroups: [] };
 let wideTouched = false;
 const $ = id => document.getElementById(id);
 const FIELD = { sheet: 'sheet', r1: 'r1', cc: 'cc' };
 
 const DESKTOP = __DESKTOP__;
 let r1Processor = '';
+
+function selectedMasterEqIds() {
+  return Array.from(document.querySelectorAll('#masterEqList input[type=checkbox]:checked'))
+    .map(el => Number(el.value))
+    .filter(n => Number.isFinite(n));
+}
+
+function renderMasterEqList(groups) {
+  state.functionGroups = groups || [];
+  const list = $('masterEqList');
+  const empty = $('masterEqEmpty');
+  list.innerHTML = '';
+  if (!state.functionGroups.length) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  state.functionGroups.forEach(fg => {
+    const label = document.createElement('label');
+    label.className = 'check';
+    label.innerHTML =
+      `<input type="checkbox" value="${fg.id}" checked>` +
+      `<span class="tick"></span>` +
+      `<span>${fg.name} <span class="hint">(${fg.outputs} outputs)</span></span>`;
+    label.querySelector('input').addEventListener('change', touch);
+    label.addEventListener('mousedown', event => event.preventDefault());
+    list.appendChild(label);
+  });
+}
+
+function syncMasterEqBox() {
+  const on = $('r1MasterEq').checked && !!$('r1').value.trim();
+  $('masterEqBox').hidden = !on;
+  touch();
+}
 function pinPage() {
   if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
 }
@@ -469,7 +547,8 @@ function refreshWide() {
 
 function canApply() {
   const r1 = $('r1').value.trim();
-  const r1Ready = r1 && ($('r1Matrix').checked || $('r1Positioning').checked || $('r1Colors').checked);
+  const masterEqReady = $('r1MasterEq').checked && selectedMasterEqIds().length > 0;
+  const r1Ready = r1 && ($('r1Matrix').checked || $('r1Positioning').checked || $('r1Colors').checked || $('r1Groups').checked || masterEqReady);
   return !!($('sheet').value.trim() && $('folder').value.trim() && $('filename').value.trim() && (r1Ready || $('cc').value.trim()));
 }
 
@@ -495,7 +574,10 @@ async function inspectSheet() {
     const colors = state.sheet.colored
       ? `${state.sheet.colored} colored cells`
       : 'no colored cells in Input Name or Input Number';
-    $('sheetDetail').textContent = `${state.sheet.count} entries, ${state.sheet.named} named, highest number ${state.sheet.max}. ${colors}`;
+    const groups = state.sheet.groups
+      ? `${state.sheet.groups} group(s)` + (state.sheet.positioned ? `, ${state.sheet.positioned} with positions` : '')
+      : 'no Group column values';
+    $('sheetDetail').textContent = `${state.sheet.count} entries, ${state.sheet.named} named, highest number ${state.sheet.max}. ${colors}. ${groups}`;
   } catch (err) {
     $('sheetError').hidden = false;
     $('sheetError').textContent = err.message;
@@ -540,7 +622,8 @@ async function inspectR1() {
   $('r1Error').hidden = true;
   $('r1Detail').textContent = '';
   r1Processor = '';
-  if (!path) { touch(); return; }
+  renderMasterEqList([]);
+  if (!path) { syncMasterEqBox(); return; }
   try {
     const data = await post('/api/inspect-r1', { path });
     if (data.needsProcessor) {
@@ -549,19 +632,22 @@ async function inspectR1() {
       if (!choice) {
         $('r1').value = '';
         say('Choose a Soundscape processor to use this R1 file.', true);
-        touch();
+        syncMasterEqBox();
         return;
       }
       r1Processor = choice;
       $('r1Detail').textContent = `${choice} will be added to the copy.`;
+      renderMasterEqList([]);
     } else {
       $('r1Detail').textContent = data.devices.map(device => `${device.model} "${device.name}" (${device.inputs} inputs)`).join(' · ');
+      renderMasterEqList(data.functionGroups || []);
     }
   } catch (err) {
     $('r1Error').hidden = false;
     $('r1Error').textContent = err.message;
+    renderMasterEqList([]);
   }
-  touch();
+  syncMasterEqBox();
 }
 
 async function usePath(kind, path) {
@@ -615,13 +701,20 @@ document.querySelectorAll('.drop').forEach(drop => {
 
 document.querySelectorAll('[data-pick]').forEach(button => {
   button.addEventListener('click', async () => {
+    // Browser file input is reliable; native dialogs often fail when the
+    // server cannot show a macOS panel (sandbox / TCC).
+    const fileInput = button.dataset.file ? $(button.dataset.file) : null;
+    if (fileInput) {
+      fileInput.click();
+      return;
+    }
     try {
       const data = await post('/api/pick-file', { extensions: button.dataset.exts.split(',') });
       if (!data.path) return;
       await usePath(button.dataset.pick, data.path);
       say(`Selected ${data.path}`);
     } catch (err) {
-      say(err.message);
+      say(err.message, true);
     }
   });
 });
@@ -632,8 +725,9 @@ $('pickFolder').addEventListener('click', async () => {
     if (!data.path) return;
     $('folder').value = data.path.replace(/\/$/, '');
     touch();
+    say(`Folder: ${data.path}`);
   } catch (err) {
-    say(err.message);
+    say(err.message || 'Could not open a folder dialog. Type the destination path instead.', true);
   }
 });
 
@@ -660,9 +754,18 @@ $('cc').addEventListener('input', () => {
   touch();
 });
 $('cc128').addEventListener('change', () => { wideTouched = true; touch(); });
-['r1Matrix','r1Positioning','r1Colors','ccColors','folder','filename'].forEach(id => {
+['r1Matrix','r1Positioning','r1Colors','r1Groups','r1MasterEq','ccColors','folder','filename'].forEach(id => {
   $(id).addEventListener('input', touch);
   $(id).addEventListener('change', touch);
+});
+$('r1MasterEq').addEventListener('change', syncMasterEqBox);
+$('fgSelectAll').addEventListener('click', () => {
+  document.querySelectorAll('#masterEqList input[type=checkbox]').forEach(el => { el.checked = true; });
+  touch();
+});
+$('fgSelectNone').addEventListener('click', () => {
+  document.querySelectorAll('#masterEqList input[type=checkbox]').forEach(el => { el.checked = false; });
+  touch();
 });
 
 $('apply').addEventListener('click', async () => {
@@ -672,13 +775,20 @@ $('apply').addEventListener('click', async () => {
     filename: $('filename').value.trim()
   };
   const r1 = $('r1').value.trim();
-  if (r1 && ($('r1Matrix').checked || $('r1Positioning').checked || $('r1Colors').checked)) {
+  const masterEqIds = selectedMasterEqIds();
+  const masterEqOn = $('r1MasterEq').checked && masterEqIds.length > 0;
+  if (r1 && ($('r1Matrix').checked || $('r1Positioning').checked || $('r1Colors').checked || $('r1Groups').checked || masterEqOn)) {
     job.r1 = {
       path: r1,
       matrix: $('r1Matrix').checked,
       positioning: $('r1Positioning').checked,
       colors: $('r1Colors').checked,
-      processor: r1Processor
+      groups: $('r1Groups').checked,
+      processor: r1Processor,
+      masterEq: {
+        enabled: $('r1MasterEq').checked,
+        functionGroupIds: masterEqIds
+      }
     };
   }
   const cc = $('cc').value.trim();
@@ -766,10 +876,20 @@ def api_upload():
     suffix = original.suffix.lower()
     if suffix not in allowed:
         return jsonify({"error": f"Expected {', '.join(sorted(allowed))}, got {original.name}"}), 400
-    UPLOADS.mkdir(parents=True, exist_ok=True)
-    safe = secure_filename(original.name) or f"upload{suffix}"
-    dest = UPLOADS / f"{uuid.uuid4().hex[:8]}-{safe}"
-    uploaded.save(dest)
+    try:
+        uploads = resolve_uploads()
+        uploads.mkdir(parents=True, exist_ok=True)
+        safe = secure_filename(original.name) or f"upload{suffix}"
+        dest = uploads / f"{uuid.uuid4().hex[:8]}-{safe}"
+        uploaded.save(dest)
+    except OSError as exc:
+        log_line(f"upload failed: {exc}")
+        return jsonify(
+            {
+                "error": friendly_access_error(str(exc))
+                or "Could not store the dropped file. Restart the app outside Cursor, or paste the full path."
+            }
+        ), 400
     return jsonify(
         {
             "path": str(dest.resolve()),
@@ -922,6 +1042,32 @@ def windows_choose(directory: bool, prompt: str, extensions: list[str]) -> str:
     return chosen or ""
 
 
+def tk_choose(directory: bool, prompt: str, extensions: list[str] | None = None) -> str:
+    extensions = extensions or []
+    import tkinter as tk
+    from tkinter import filedialog
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+    try:
+        if directory:
+            chosen = filedialog.askdirectory(title=prompt, parent=root)
+        else:
+            pattern = " ".join(f"*.{ext}" for ext in extensions) if extensions else "*.*"
+            chosen = filedialog.askopenfilename(
+                title=prompt,
+                parent=root,
+                filetypes=[(prompt, pattern), ("All files", "*.*")],
+            )
+    finally:
+        root.destroy()
+    return chosen or ""
+
+
 def choose_path(directory: bool, prompt: str, extensions: list[str] | None = None) -> str:
     extensions = extensions or []
     if sys.platform == "win32":
@@ -932,7 +1078,17 @@ def choose_path(directory: bool, prompt: str, extensions: list[str] | None = Non
         source = "POSIX path of (choose folder with prompt " + applescript_string(prompt) + ")"
     else:
         source = f"POSIX path of (choose file with prompt {applescript_string(prompt)})"
-    return applescript(source)
+    try:
+        return applescript(source)
+    except SystemExit:
+        # AppleScript panels fail under sandboxed hosts; Tk is a usable fallback.
+        try:
+            return tk_choose(directory, prompt, extensions)
+        except Exception as exc:
+            raise SystemExit(
+                "Could not open a file dialog. Paste the full path into the field, "
+                f"or restart the app from Terminal. ({exc})"
+            ) from exc
 
 
 def cocoa_choose(directory: bool, prompt: str) -> str:

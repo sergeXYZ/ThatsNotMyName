@@ -7,7 +7,15 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
-hidden = ["web_ui", "mtx_job", "set_mtx_input_names", "tkinter", "tkinter.filedialog"]
+hidden = [
+    "web_ui",
+    "mtx_job",
+    "set_mtx_input_names",
+    "r1_groups",
+    "r1_master_eq",
+    "tkinter",
+    "tkinter.filedialog",
+]
 for package in ("webview", "openpyxl", "numbers_parser", "flask", "jinja2", "werkzeug", "clr"):
     try:
         hidden.extend(collect_submodules(package))
@@ -22,6 +30,15 @@ datas = [
         "warning-dd.png",
         "thats-not-my-name-bg.png",
     )
+]
+datas += [
+    (str(ROOT / "templates" / name), "templates")
+    for name in (
+        "r1_remote_view_icon.bin",
+        "r1_positioning_view_icon.bin",
+        "r1_master_eq_view_icon.bin",
+    )
+    if (ROOT / "templates" / name).is_file()
 ]
 datas += collect_data_files("numbers_parser")
 datas += collect_data_files("openpyxl")
